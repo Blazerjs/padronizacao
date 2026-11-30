@@ -4,7 +4,7 @@
 # ============================================================
 
 # ---- CONFIGURE AQUI ----------------------------------------
-$Usuario = "JhonyBlazer"
+$Usuario = "Blazerjs"
 $Repo    = "padronizacao"
 
 $WallpaperUrl = "https://raw.githubusercontent.com/$Usuario/$Repo/main/wallpaper.png"
