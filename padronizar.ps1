@@ -68,4 +68,10 @@ try {
     $office = "$Pasta\OfficeSetup.exe"
     Invoke-WebRequest -Uri $OfficeUrl -OutFile $office -UseBasicParsing
     Start-Process -FilePath $office -Wait
-    Write-Host "Instalador do Office finalizado."
+      Write-Host "Instalador do Office finalizado." -ForegroundColor Green
+} catch {
+    Write-Host "Erro ao instalar o Office: $_" -ForegroundColor Yellow
+}
+
+Write-Host "Padronizacao concluida!" -ForegroundColor Green
+Stop-Transcript | Out-Null
