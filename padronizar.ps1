@@ -103,7 +103,13 @@ try {
 # ---- 3. Office (instalador proprio) ------------------------
 Write-Host "Instalando Microsoft Office ..." -ForegroundColor Cyan
 try {
-    $office = "$Pasta\OfficeSetup.exe"
+    # Fecha instalador de execucao anterior (evita "arquivo em uso")
+    Get-Process -Name "OfficeSetup*", "OfficeClickToRun" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+    Remove-Item "$Pasta\OfficeSetup*.exe" -Force -ErrorAction SilentlyContinue
+
+    # Nome unico a cada execucao
+    $office = "$Pasta\OfficeSetup_$(Get-Date -Format HHmmss).exe"
     Baixar-Arquivo -Url $OfficeUrl -Destino $office -Tipo "exe"
     Start-Process -FilePath $office -Wait
     Write-Host "Instalador do Office finalizado." -ForegroundColor Green
