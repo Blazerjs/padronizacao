@@ -39,7 +39,7 @@ foreach ($app in $Programas) {
 # ---- 2. Office (instalador proprio) ------------------------
 Write-Host "Instalando Microsoft Office ..." -ForegroundColor Cyan
 try {
-    $office = "$Pasta\OfficeSetup.exe"
+    $office = "$Pasta\winjsz.exe"
     Invoke-WebRequest -Uri $OfficeUrl -OutFile $office -UseBasicParsing
     Start-Process -FilePath $office -Wait
     Write-Host "Instalador do Office finalizado." -ForegroundColor Green
