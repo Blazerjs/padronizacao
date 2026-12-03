@@ -12,11 +12,24 @@ $Base         = "https://raw.githubusercontent.com/$Usuario/$Repo/main"
 $WallpaperUrl = "$Base/wallpaper.png"
 $OfficeUrl    = "$Base/OfficeSetup.exe"
 
-# Programas instalados via winget (na ordem)
+# Programas: tenta o winget; se falhar, baixa direto do site oficial
 $Programas = @(
-    "AnyDesk.AnyDesk",
-    "PDFgear.PDFgear"
+    @{
+        Nome  = "AnyDesk"
+        Id    = "AnyDesk.AnyDesk"
+        Url   = "https://download.anydesk.com/AnyDesk.exe"
+        Args  = '--install "C:\Program Files (x86)\AnyDesk" --start-with-win --create-shortcuts --create-desktop-icon --silent'
+    },
+    @{
+        Nome  = "PDFgear"
+        Id    = "PDFgear.PDFgear"
+        Url   = "https://downloadfiles.pdfgear.com/releases/windows/pdfgear_setup_v3.0.1.exe"
+        Args  = "/VERYSILENT /NORESTART"
+    }
 )
+# Fixa o wallpaper por politica local (sobrevive a atualizacoes do Windows)
+# e impede o usuario de trocar. Use $false para desativar.
+$TravarWallpaper = $true
 # ------------------------------------------------------------
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -56,6 +69,14 @@ function Baixar-Arquivo {
     }
 }
 
+# Instala via winget; devolve $true se deu certo
+function Instalar-Winget {
+    param([string]$Id)
+    winget install --id $Id --exact --source winget --silent --accept-package-agreements --accept-source-agreements
+    # 0 = ok | -1978335189 = ja instalado / sem atualizacao
+    return ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq -1978335189)
+}
+
 # Tipo usado para trocar o wallpaper (so define uma vez)
 if (-not ([System.Management.Automation.PSTypeName]'Wallpaper').Type) {
 Add-Type @"
@@ -67,19 +88,45 @@ public class Wallpaper {
 "@
 }
 
-# ---- 1. AnyDesk e PDFgear via winget -----------------------
-if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-    Write-Host "winget nao encontrado. Atualize o 'Instalador de Aplicativo' na Microsoft Store." -ForegroundColor Red
-    $Falhas += "winget ausente (AnyDesk e PDFgear nao instalados)"
-} else {
-    foreach ($app in $Programas) {
-        Write-Host "Instalando $app ..." -ForegroundColor Cyan
-        winget install --id $app --exact --silent --accept-package-agreements --accept-source-agreements
-        # -1978335189 = ja instalado / sem atualizacao
-        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189) {
-            Write-Host "Falha ao instalar: $app (codigo $LASTEXITCODE)" -ForegroundColor Yellow
-            $Falhas += "$app (codigo $LASTEXITCODE)"
+# ---- 1. AnyDesk e PDFgear ----------------------------------
+$temWinget = [bool](Get-Command winget -ErrorAction SilentlyContinue)
+if (-not $temWinget) {
+    Write-Host "winget nao encontrado. Usando download direto." -ForegroundColor Yellow
+}
+
+foreach ($app in $Programas) {
+    Write-Host "Instalando $($app.Nome) ..." -ForegroundColor Cyan
+    $instalado = $false
+
+    if ($temWinget) {
+        try { $instalado = Instalar-Winget -Id $app.Id } catch { $instalado = $false }
+
+        if (-not $instalado) {
+            Write-Host "winget falhou. Resetando fontes e tentando de novo..." -ForegroundColor Yellow
+            try {
+                winget source reset --force 2>&1 | Out-Null
+                winget source update 2>&1 | Out-Null
+                $instalado = Instalar-Winget -Id $app.Id
+            } catch { $instalado = $false }
         }
+    }
+
+    if (-not $instalado) {
+        Write-Host "Baixando $($app.Nome) direto do site oficial..." -ForegroundColor Yellow
+        try {
+            $arq = "$Pasta\$($app.Nome)_setup.exe"
+            Baixar-Arquivo -Url $app.Url -Destino $arq -Tipo "exe"
+            Start-Process -FilePath $arq -ArgumentList $app.Args -Wait
+            $instalado = $true
+        } catch {
+            Write-Host "Falha em $($app.Nome): $_" -ForegroundColor Red
+        }
+    }
+
+    if ($instalado) {
+        Write-Host "$($app.Nome) OK." -ForegroundColor Green
+    } else {
+        $Falhas += $app.Nome
     }
 }
 
@@ -95,6 +142,33 @@ try {
 
     [Wallpaper]::SystemParametersInfo(20, 0, $Wallpaper, 3) | Out-Null
     Write-Host "Wallpaper aplicado." -ForegroundColor Green
+
+    if ($TravarWallpaper) {
+        # Politica local da maquina: valores de WallpaperStyle -> 0 centro, 1 lado a lado, 2 esticar, 3 ajustar, 4 preencher
+        $pol = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
+        New-Item -Path $pol -Force | Out-Null
+        Set-ItemProperty -Path $pol -Name Wallpaper      -Value $Wallpaper -Type String
+        Set-ItemProperty -Path $pol -Name WallpaperStyle -Value "4"        -Type String
+        Write-Host "Wallpaper fixado por politica local." -ForegroundColor Green
+    }
+
+    # Reaplica o wallpaper a cada login (caso driver/atualizacao resete o fundo)
+    $reaplicar = "$Pasta\aplicar_wallpaper.ps1"
+    $conteudo = @'
+$img = "C:\Padrao\wallpaper.png"
+if (-not (Test-Path $img)) { exit }
+Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name Wallpaper      -Value $img
+Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name WallpaperStyle -Value "10"
+Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name TileWallpaper  -Value "0"
+Add-Type 'using System.Runtime.InteropServices; public class WP { [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int SystemParametersInfo(int a, int b, string c, int d); }'
+[WP]::SystemParametersInfo(20, 0, $img, 3) | Out-Null
+'@
+    Set-Content -Path $reaplicar -Value $conteudo -Encoding UTF8
+
+    $acao    = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$reaplicar`""
+    $gatilho = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+    Register-ScheduledTask -TaskName "VerticalUp_Wallpaper" -Action $acao -Trigger $gatilho -Force | Out-Null
+    Write-Host "Tarefa de reaplicar wallpaper no login criada." -ForegroundColor Green
 } catch {
     Write-Host "Erro no wallpaper: $_" -ForegroundColor Yellow
     $Falhas += "Wallpaper"
