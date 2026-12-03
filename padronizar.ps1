@@ -13,20 +13,24 @@ $WallpaperUrl = "$Base/wallpaper.png"
 $OfficeUrl    = "$Base/OfficeSetup.exe"
 
 # Programas: tenta o winget; se falhar, baixa direto do site oficial
+# Detectar = parte do nome que aparece em "Aplicativos instalados"
 $Programas = @(
     @{
-        Nome  = "AnyDesk"
-        Id    = "AnyDesk.AnyDesk"
-        Url   = "https://download.anydesk.com/AnyDesk.exe"
-        Args  = '--install "C:\Program Files (x86)\AnyDesk" --start-with-win --create-shortcuts --create-desktop-icon --silent'
+        Nome     = "AnyDesk"
+        Id       = "AnyDesk.AnyDesk"
+        Detectar = "AnyDesk"
+        Url      = "https://download.anydesk.com/AnyDesk.exe"
+        Args     = '--install "C:\Program Files (x86)\AnyDesk" --start-with-win --create-shortcuts --create-desktop-icon --silent'
     },
     @{
-        Nome  = "PDFgear"
-        Id    = "PDFgear.PDFgear"
-        Url   = "https://downloadfiles.pdfgear.com/releases/windows/pdfgear_setup_v3.0.1.exe"
-        Args  = "/VERYSILENT /NORESTART"
+        Nome     = "PDFgear"
+        Id       = "PDFgear.PDFgear"
+        Detectar = "PDFgear"
+        Url      = "https://downloadfiles.pdfgear.com/releases/windows/pdfgear_setup_v3.0.1.exe"
+        Args     = "/VERYSILENT /NORESTART"
     }
 )
+
 # Fixa o wallpaper por politica local (sobrevive a atualizacoes do Windows)
 # e impede o usuario de trocar. Use $false para desativar.
 $TravarWallpaper = $true
@@ -69,12 +73,17 @@ function Baixar-Arquivo {
     }
 }
 
-# Instala via winget; devolve $true se deu certo
-function Instalar-Winget {
-    param([string]$Id)
-    winget install --id $Id --exact --source winget --silent --accept-package-agreements --accept-source-agreements
-    # 0 = ok | -1978335189 = ja instalado / sem atualizacao
-    return ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq -1978335189)
+# Confere de verdade se o programa esta instalado (lista de aplicativos do Windows)
+function Test-Instalado {
+    param([string]$Nome)
+    $chaves = @(
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+    )
+    $achou = Get-ItemProperty $chaves -ErrorAction SilentlyContinue |
+             Where-Object { $_.DisplayName -like "*$Nome*" } |
+             Select-Object -First 1
+    return [bool]$achou
 }
 
 # Tipo usado para trocar o wallpaper (so define uma vez)
@@ -96,36 +105,47 @@ if (-not $temWinget) {
 
 foreach ($app in $Programas) {
     Write-Host "Instalando $($app.Nome) ..." -ForegroundColor Cyan
-    $instalado = $false
 
+    if (Test-Instalado $app.Detectar) {
+        Write-Host "$($app.Nome) ja esta instalado." -ForegroundColor Green
+        continue
+    }
+
+    # Tentativa 1: winget
     if ($temWinget) {
-        try { $instalado = Instalar-Winget -Id $app.Id } catch { $instalado = $false }
+        try {
+            winget install --id $app.Id --exact --source winget --silent --accept-package-agreements --accept-source-agreements | Out-Host
+        } catch { }
 
-        if (-not $instalado) {
-            Write-Host "winget falhou. Resetando fontes e tentando de novo..." -ForegroundColor Yellow
+        if (-not (Test-Instalado $app.Detectar)) {
+            Write-Host "winget nao instalou. Resetando fontes e tentando de novo..." -ForegroundColor Yellow
             try {
-                winget source reset --force 2>&1 | Out-Null
-                winget source update 2>&1 | Out-Null
-                $instalado = Instalar-Winget -Id $app.Id
-            } catch { $instalado = $false }
+                winget source reset --force | Out-Null
+                winget source update | Out-Null
+                winget install --id $app.Id --exact --source winget --silent --accept-package-agreements --accept-source-agreements | Out-Host
+            } catch { }
         }
     }
 
-    if (-not $instalado) {
+    # Tentativa 2: download direto do site oficial
+    if (-not (Test-Instalado $app.Detectar)) {
         Write-Host "Baixando $($app.Nome) direto do site oficial..." -ForegroundColor Yellow
         try {
             $arq = "$Pasta\$($app.Nome)_setup.exe"
             Baixar-Arquivo -Url $app.Url -Destino $arq -Tipo "exe"
-            Start-Process -FilePath $arq -ArgumentList $app.Args -Wait
-            $instalado = $true
+            $proc = Start-Process -FilePath $arq -ArgumentList $app.Args -Wait -PassThru
+            Write-Host "Instalador terminou (codigo $($proc.ExitCode))." -ForegroundColor Gray
+            Start-Sleep -Seconds 3
         } catch {
-            Write-Host "Falha em $($app.Nome): $_" -ForegroundColor Red
+            Write-Host "Falha no download de $($app.Nome): $_" -ForegroundColor Red
         }
     }
 
-    if ($instalado) {
-        Write-Host "$($app.Nome) OK." -ForegroundColor Green
+    # Confirmacao final: so conta como OK se o programa aparece instalado
+    if (Test-Instalado $app.Detectar) {
+        Write-Host "$($app.Nome) instalado com sucesso." -ForegroundColor Green
     } else {
+        Write-Host "$($app.Nome) NAO foi instalado." -ForegroundColor Red
         $Falhas += $app.Nome
     }
 }
@@ -144,7 +164,7 @@ try {
     Write-Host "Wallpaper aplicado." -ForegroundColor Green
 
     if ($TravarWallpaper) {
-        # Politica local da maquina: valores de WallpaperStyle -> 0 centro, 1 lado a lado, 2 esticar, 3 ajustar, 4 preencher
+        # Politica local da maquina: WallpaperStyle -> 0 centro, 1 lado a lado, 2 esticar, 3 ajustar, 4 preencher
         $pol = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
         New-Item -Path $pol -Force | Out-Null
         Set-ItemProperty -Path $pol -Name Wallpaper      -Value $Wallpaper -Type String
