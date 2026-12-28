@@ -1,5 +1,6 @@
 # ============================================================
-# Padronizacao de notebooks - Vertical Up Offshore
+# OFFSHORE - Padronizacao de notebooks (Vertical Up)
+# Arquivo: offshore.ps1
 # Executar como Administrador
 # Ordem: AnyDesk > PDFgear > Plano de fundo > Office
 # ============================================================
@@ -31,8 +32,8 @@ $Programas = @(
     }
 )
 
-# Fixa o wallpaper por politica local (sobrevive a atualizacoes do Windows)
-# e impede o usuario de trocar. Use $false para desativar.
+# Fixa o wallpaper por politica em todos os usuarios do notebook (sobrevive a
+# atualizacoes do Windows) e impede a troca. Use $false para remover a trava.
 $TravarWallpaper = $true
 # ------------------------------------------------------------
 
@@ -45,8 +46,15 @@ if (-not $admin) {
     exit 1
 }
 
+$Host.UI.RawUI.WindowTitle = "Offshore"
+Write-Host "=== OFFSHORE - Padronizacao de notebooks ===" -ForegroundColor Cyan
+
 $Pasta = "C:\Padrao"
 New-Item -ItemType Directory -Path $Pasta -Force | Out-Null
+# Usuario comum so le a pasta: nao apaga a imagem nem altera os scripts
+# (SIDs: S-1-5-18 = SYSTEM, S-1-5-32-544 = Administradores, S-1-5-32-545 = Usuarios)
+icacls $Pasta /setowner "*S-1-5-32-544" /T /C /Q | Out-Null
+icacls $Pasta /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /Q | Out-Null
 Start-Transcript -Path "$Pasta\log_$(Get-Date -Format yyyyMMdd_HHmm).txt" | Out-Null
 
 $Falhas = @()
@@ -86,15 +94,41 @@ function Test-Instalado {
     return [bool]$achou
 }
 
-# Tipo usado para trocar o wallpaper (so define uma vez)
-if (-not ([System.Management.Automation.PSTypeName]'Wallpaper').Type) {
-Add-Type @"
-using System.Runtime.InteropServices;
-public class Wallpaper {
-    [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    public static extern int SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);
+# Grava um valor no registro sem apagar os outros valores da chave
+function Set-Reg {
+    param([string]$Chave, [string]$Nome, [string]$Tipo, [string]$Valor)
+    reg.exe add $Chave /v $Nome /t $Tipo /d $Valor /f | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Nao foi possivel gravar $Chave\$Nome" }
 }
-"@
+
+# Aplica (ou remove) a politica de wallpaper em um usuario. $Raiz = "HKU\<SID>"
+function Set-PoliticaWallpaper {
+    param([string]$Raiz, [string]$Imagem, [bool]$Travar)
+
+    $sistema   = "$Raiz\Software\Microsoft\Windows\CurrentVersion\Policies\System"
+    $desktop   = "$Raiz\Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop"
+    $spotlight = "$Raiz\Software\Policies\Microsoft\Windows\CloudContent"
+
+    Set-Reg "$Raiz\Control Panel\Desktop" "Wallpaper"      "REG_SZ" $Imagem
+    Set-Reg "$Raiz\Control Panel\Desktop" "WallpaperStyle" "REG_SZ" "10"
+    Set-Reg "$Raiz\Control Panel\Desktop" "TileWallpaper"  "REG_SZ" "0"
+
+    if ($Travar) {
+        # Estilo da politica: 0 centro, 1 lado a lado, 2 esticar, 3 ajustar, 4 preencher
+        Set-Reg $sistema   "Wallpaper"                          "REG_SZ"    $Imagem
+        Set-Reg $sistema   "WallpaperStyle"                     "REG_SZ"    "4"
+        Set-Reg $desktop   "NoChangingWallPaper"                "REG_DWORD" "1"
+        # Impede o "Destaques do Windows" de assumir o fundo
+        Set-Reg $spotlight "DisableSpotlightCollectionOnDesktop" "REG_DWORD" "1"
+    } else {
+        $remover = @(
+            @($sistema, "Wallpaper"), @($sistema, "WallpaperStyle"),
+            @($desktop, "NoChangingWallPaper"), @($spotlight, "DisableSpotlightCollectionOnDesktop")
+        )
+        foreach ($r in $remover) {
+            Remove-ItemProperty -Path ("Registry::" + ($r[0] -replace '^HKU', 'HKEY_USERS')) -Name $r[1] -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 # ---- 1. AnyDesk e PDFgear ----------------------------------
@@ -153,29 +187,74 @@ foreach ($app in $Programas) {
 # ---- 2. Wallpaper padrao -----------------------------------
 Write-Host "Aplicando wallpaper..." -ForegroundColor Cyan
 try {
-    $Wallpaper = "$Pasta\wallpaper.png"
-    Baixar-Arquivo -Url $WallpaperUrl -Destino $Wallpaper -Tipo "png"
+    $png       = "$Pasta\wallpaper.png"
+    $Wallpaper = "$Pasta\wallpaper.jpg"
+    Baixar-Arquivo -Url $WallpaperUrl -Destino $png -Tipo "png"
 
-    Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name Wallpaper      -Value $Wallpaper
-    Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name WallpaperStyle -Value "10"
-    Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name TileWallpaper  -Value "0"
+    # A politica do Windows pede BMP ou JPG, entao converte o PNG
+    Add-Type -AssemblyName System.Drawing
+    $img = [System.Drawing.Image]::FromFile($png)
+    try {
+        $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" }
+        $par   = New-Object System.Drawing.Imaging.EncoderParameters 1
+        $par.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality, [long]95)
+        $img.Save($Wallpaper, $codec, $par)
+    } finally { $img.Dispose() }
 
-    [Wallpaper]::SystemParametersInfo(20, 0, $Wallpaper, 3) | Out-Null
-    Write-Host "Wallpaper aplicado." -ForegroundColor Green
-
-    if ($TravarWallpaper) {
-        # Politica local da maquina: WallpaperStyle -> 0 centro, 1 lado a lado, 2 esticar, 3 ajustar, 4 preencher
-        $pol = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
-        New-Item -Path $pol -Force | Out-Null
-        Set-ItemProperty -Path $pol -Name Wallpaper      -Value $Wallpaper -Type String
-        Set-ItemProperty -Path $pol -Name WallpaperStyle -Value "4"        -Type String
-        Write-Host "Wallpaper fixado por politica local." -ForegroundColor Green
+    # 2.1 Corrige a versao antiga do script: ela gravava a politica no lugar errado
+    # (HKLM) e apagava os valores de seguranca (UAC) dessa chave. Aqui so recria,
+    # com o padrao do Windows, o que estiver faltando.
+    $pol = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
+    Remove-ItemProperty -Path $pol -Name Wallpaper, WallpaperStyle -ErrorAction SilentlyContinue
+    $padraoUac = @{
+        EnableLUA = 1; ConsentPromptBehaviorAdmin = 5; ConsentPromptBehaviorUser = 3
+        PromptOnSecureDesktop = 1; EnableInstallerDetection = 1; EnableSecureUIAPaths = 1
+        EnableVirtualization = 1; EnableUIADesktopToggle = 0; ValidateAdminCodeSignatures = 0
+        FilterAdministratorToken = 0; dontdisplaylastusername = 0; scforceoption = 0
+        shutdownwithoutlogon = 1; undockwithoutlogon = 1
+    }
+    $atuais = (Get-Item $pol).GetValueNames()
+    foreach ($nome in $padraoUac.Keys) {
+        if ($atuais -notcontains $nome) {
+            New-ItemProperty -Path $pol -Name $nome -Value $padraoUac[$nome] -PropertyType DWord | Out-Null
+            Write-Host "Restaurado valor padrao do Windows: $nome" -ForegroundColor Yellow
+        }
     }
 
-    # Reaplica o wallpaper a cada login (caso driver/atualizacao resete o fundo)
+    # 2.2 Politica em todos os usuarios existentes + modelo de novos usuarios
+    $alvos = @()
+    Get-ChildItem "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" |
+        Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-[\d-]+$' } |
+        ForEach-Object {
+            $alvos += @{ Sid = $_.PSChildName; Dat = (Join-Path $_.GetValue("ProfileImagePath") "NTUSER.DAT") }
+        }
+    $alvos += @{ Sid = "Offshore_Default"; Dat = "$env:SystemDrive\Users\Default\NTUSER.DAT" }
+
+    foreach ($alvo in $alvos) {
+        $carregou = $false
+        try {
+            if (-not (Test-Path "Registry::HKEY_USERS\$($alvo.Sid)")) {
+                if (-not (Test-Path -LiteralPath $alvo.Dat)) { continue }   # perfil que nao existe mais
+                reg.exe load "HKU\$($alvo.Sid)" $alvo.Dat | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "nao foi possivel abrir o perfil" }
+                $carregou = $true
+            }
+            Set-PoliticaWallpaper -Raiz "HKU\$($alvo.Sid)" -Imagem $Wallpaper -Travar $TravarWallpaper
+        } catch {
+            Write-Host "Wallpaper: falha em $($alvo.Dat): $_" -ForegroundColor Yellow
+            $Falhas += "Wallpaper ($($alvo.Dat))"
+        } finally {
+            if ($carregou) {
+                [gc]::Collect(); [gc]::WaitForPendingFinalizers()
+                reg.exe unload "HKU\$($alvo.Sid)" | Out-Null
+            }
+        }
+    }
+
+    # 2.3 Reaplica a cada login, para qualquer usuario
     $reaplicar = "$Pasta\aplicar_wallpaper.ps1"
     $conteudo = @'
-$img = "C:\Padrao\wallpaper.png"
+$img = "C:\Padrao\wallpaper.jpg"
 if (-not (Test-Path $img)) { exit }
 Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name Wallpaper      -Value $img
 Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name WallpaperStyle -Value "10"
@@ -186,9 +265,19 @@ Add-Type 'using System.Runtime.InteropServices; public class WP { [DllImport("us
     Set-Content -Path $reaplicar -Value $conteudo -Encoding UTF8
 
     $acao    = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$reaplicar`""
-    $gatilho = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-    Register-ScheduledTask -TaskName "VerticalUp_Wallpaper" -Action $acao -Trigger $gatilho -Force | Out-Null
-    Write-Host "Tarefa de reaplicar wallpaper no login criada." -ForegroundColor Green
+    $gatilho = New-ScheduledTaskTrigger -AtLogOn
+    $gatilho.Delay = "PT10S"
+    $quem    = New-ScheduledTaskPrincipal -GroupId "S-1-5-32-545"
+    # Sem estas opcoes o Windows NAO roda a tarefa com o notebook na bateria
+    $opcoes  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+
+    Unregister-ScheduledTask -TaskName "VerticalUp_Wallpaper" -Confirm:$false -ErrorAction SilentlyContinue
+    Register-ScheduledTask -TaskName "Offshore_Wallpaper" -Action $acao -Trigger $gatilho -Principal $quem -Settings $opcoes -Force -ErrorAction Stop | Out-Null
+
+    # Aplica agora, sem esperar o proximo login
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File $reaplicar
+    Start-ScheduledTask -TaskName "Offshore_Wallpaper" -ErrorAction SilentlyContinue
+    Write-Host "Wallpaper configurado. Reinicie para a trava valer." -ForegroundColor Green
 } catch {
     Write-Host "Erro no wallpaper: $_" -ForegroundColor Yellow
     $Falhas += "Wallpaper"
@@ -215,9 +304,9 @@ try {
 # ---- Resumo ------------------------------------------------
 Write-Host ""
 if ($Falhas.Count -eq 0) {
-    Write-Host "Padronizacao concluida sem erros!" -ForegroundColor Green
+    Write-Host "Offshore: padronizacao concluida sem erros!" -ForegroundColor Green
 } else {
-    Write-Host "Padronizacao concluida com pendencias:" -ForegroundColor Yellow
+    Write-Host "Offshore: padronizacao concluida com pendencias:" -ForegroundColor Yellow
     $Falhas | ForEach-Object { Write-Host " - $_" -ForegroundColor Yellow }
 }
 Stop-Transcript | Out-Null
