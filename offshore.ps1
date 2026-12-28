@@ -11,9 +11,17 @@ $Repo    = "padronizacao"
 
 $Base         = "https://raw.githubusercontent.com/$Usuario/$Repo/main"
 $WallpaperUrl = "$Base/wallpaper.png"
-$OfficeUrl    = "$Base/OfficeSetup.exe"
 
-# Programas: tenta o winget; se falhar, baixa direto do site oficial
+# Office: instalador oficial da Microsoft (sempre a versao atual)
+# Edicao precisa combinar com a licenca, senao o Office nao ativa:
+#   O365HomePremRetail  = Microsoft 365 Personal / Family (a mesma do OfficeSetup.exe antigo)
+#   O365BusinessRetail  = Microsoft 365 Business Standard / Premium
+#   O365ProPlusRetail   = Microsoft 365 E3 / E5
+$OfficeUrl    = "https://officecdn.microsoft.com/pr/wsus/setup.exe"
+$OfficeEdicao = "O365HomePremRetail"
+$OfficeIdioma = "pt-br"
+
+# Programas: baixa direto do site oficial; se falhar, tenta o winget
 # Detectar = parte do nome que aparece em "Aplicativos instalados"
 $Programas = @(
     @{
@@ -134,7 +142,7 @@ function Set-PoliticaWallpaper {
 # ---- 1. AnyDesk e PDFgear ----------------------------------
 $temWinget = [bool](Get-Command winget -ErrorAction SilentlyContinue)
 if (-not $temWinget) {
-    Write-Host "winget nao encontrado. Usando download direto." -ForegroundColor Yellow
+    Write-Host "winget nao encontrado (sem plano B se o download falhar)." -ForegroundColor Yellow
 }
 
 foreach ($app in $Programas) {
@@ -145,8 +153,23 @@ foreach ($app in $Programas) {
         continue
     }
 
-    # Tentativa 1: winget
-    if ($temWinget) {
+    # Tentativa 1: download direto do site oficial
+    if (-not (Test-Instalado $app.Detectar)) {
+        Write-Host "Baixando $($app.Nome) direto do site oficial..." -ForegroundColor Gray
+        try {
+            $arq = "$Pasta\$($app.Nome)_setup.exe"
+            Baixar-Arquivo -Url $app.Url -Destino $arq -Tipo "exe"
+            $proc = Start-Process -FilePath $arq -ArgumentList $app.Args -Wait -PassThru
+            Write-Host "Instalador terminou (codigo $($proc.ExitCode))." -ForegroundColor Gray
+            Start-Sleep -Seconds 3
+        } catch {
+            Write-Host "Falha no download de $($app.Nome): $_" -ForegroundColor Red
+        }
+    }
+
+    # Tentativa 2: winget (so se o download direto falhar)
+    if ($temWinget -and -not (Test-Instalado $app.Detectar)) {
+        Write-Host "Download direto nao resolveu. Tentando pelo winget..." -ForegroundColor Yellow
         try {
             winget install --id $app.Id --exact --source winget --silent --accept-package-agreements --accept-source-agreements | Out-Host
         } catch { }
@@ -158,20 +181,6 @@ foreach ($app in $Programas) {
                 winget source update | Out-Null
                 winget install --id $app.Id --exact --source winget --silent --accept-package-agreements --accept-source-agreements | Out-Host
             } catch { }
-        }
-    }
-
-    # Tentativa 2: download direto do site oficial
-    if (-not (Test-Instalado $app.Detectar)) {
-        Write-Host "Baixando $($app.Nome) direto do site oficial..." -ForegroundColor Yellow
-        try {
-            $arq = "$Pasta\$($app.Nome)_setup.exe"
-            Baixar-Arquivo -Url $app.Url -Destino $arq -Tipo "exe"
-            $proc = Start-Process -FilePath $arq -ArgumentList $app.Args -Wait -PassThru
-            Write-Host "Instalador terminou (codigo $($proc.ExitCode))." -ForegroundColor Gray
-            Start-Sleep -Seconds 3
-        } catch {
-            Write-Host "Falha no download de $($app.Nome): $_" -ForegroundColor Red
         }
     }
 
@@ -283,7 +292,7 @@ Add-Type 'using System.Runtime.InteropServices; public class WP { [DllImport("us
     $Falhas += "Wallpaper"
 }
 
-# ---- 3. Office (instalador proprio) ------------------------
+# ---- 3. Office (site oficial da Microsoft) -----------------
 Write-Host "Instalando Microsoft Office ..." -ForegroundColor Cyan
 try {
     # Fecha instalador de execucao anterior (evita "arquivo em uso")
@@ -294,8 +303,35 @@ try {
     # Nome unico a cada execucao
     $office = "$Pasta\OfficeSetup_$(Get-Date -Format HHmmss).exe"
     Baixar-Arquivo -Url $OfficeUrl -Destino $office -Tipo "exe"
-    Start-Process -FilePath $office -Wait
-    Write-Host "Instalador do Office finalizado." -ForegroundColor Green
+
+    # So executa se o arquivo for assinado pela Microsoft
+    $assinatura = Get-AuthenticodeSignature -FilePath $office
+    if ($assinatura.Status -ne "Valid" -or $assinatura.SignerCertificate.Subject -notmatch "O=Microsoft Corporation") {
+        throw "O instalador baixado nao tem assinatura valida da Microsoft."
+    }
+
+    $config = "$Pasta\office.xml"
+    $xml = @"
+<Configuration>
+  <Add>
+    <Product ID="$OfficeEdicao">
+      <Language ID="$OfficeIdioma" />
+    </Product>
+  </Add>
+  <Updates Enabled="TRUE" />
+  <Display Level="Full" AcceptEULA="TRUE" />
+</Configuration>
+"@
+    Set-Content -Path $config -Value $xml -Encoding UTF8
+
+    Write-Host "Baixando e instalando o Office ($OfficeIdioma). Pode demorar..." -ForegroundColor Gray
+    $proc = Start-Process -FilePath $office -ArgumentList "/configure $config" -Wait -PassThru
+    if ($proc.ExitCode -ne 0) { throw "o instalador terminou com o codigo $($proc.ExitCode)" }
+
+    # Confere no registro se a edicao foi mesmo instalada
+    $c2r = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration" -ErrorAction SilentlyContinue
+    if ("$($c2r.ProductReleaseIds)" -notlike "*$OfficeEdicao*") { throw "o Office nao aparece como instalado" }
+    Write-Host "Office instalado com sucesso." -ForegroundColor Green
 } catch {
     Write-Host "Erro no Office: $_" -ForegroundColor Yellow
     $Falhas += "Office"
